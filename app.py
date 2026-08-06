@@ -57,6 +57,11 @@ def fetch_poly(slug):
         if not dem: dem = next((m for m in d.get("markets",[]) if "Democrats win" in m.get("question","")), None)
         rep = next((m for m in d.get("markets",[]) if "republicans-win" in m.get("slug","")), None)
         if not rep: rep = next((m for m in d.get("markets",[]) if "Republicans win" in m.get("question","")), None)
+        # Alaska is person-based, not party: map Peltola (D) / Sullivan (R)
+        if not dem and slug == "alaska-senate-election-winner":
+            dem = next((m for m in d.get("markets",[]) if "mary-peltola" in m.get("slug","")), None)
+        if not rep and slug == "alaska-senate-election-winner":
+            rep = next((m for m in d.get("markets",[]) if "dan-sullivan" in m.get("slug","")), None)
         return {"ok": True, "dem": parse(dem), "rep": parse(rep), "title": d.get("title")}
     except urllib.error.HTTPError as e:
         return {"ok": False, "err": f"{e.code} {e.reason}", "dem": None, "rep": None}
