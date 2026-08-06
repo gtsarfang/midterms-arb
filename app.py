@@ -94,6 +94,34 @@ if "cash" not in st.session_state: st.session_state.cash = 10000.0
 if "positions" not in st.session_state: st.session_state.positions = []
 if "fills" not in st.session_state: st.session_state.fills = []
 
+@st.cache_data(ttl=3600)
+def load_forecasts():
+    """Polling aggregates + 270toWin ratings per state. Edit data/forecasts.csv to update."""
+    try:
+        p = Path(__file__).parent / "data" / "forecasts.csv"
+        if not p.exists():
+            return {}
+        df = pd.read_csv(p, dtype=str).fillna("")
+        out = {}
+        for _, r in df.iterrows():
+            abbr = str(r.get("abbr","")).strip().upper()
+            if not abbr: continue
+            def pf(v):
+                try: return float(str(v).strip()) if str(v).strip() not in ("", "—", "-") else None
+                except: return None
+            out[abbr] = {
+                "poll_dem": pf(r.get("poll_dem")),
+                "poll_rep": pf(r.get("poll_rep")),
+                "rating": str(r.get("rating","")).strip(),
+                "source": str(r.get("source","")).strip(),
+                "state": str(r.get("state","")).strip(),
+            }
+        return out
+    except Exception:
+        return {}
+
+FORECASTS = load_forecasts()
+
 # --- OddsJam-inspired styling ---
 st.markdown("""
 <style>
@@ -214,6 +242,26 @@ for race in RACES:
         else: best_edge, best_label = edge2, f"KAL D {k_dem_ask*100:.1f}¢ + POLY R {p_rep_ask*100:.1f}¢"
     elif edge1 is not None: best_edge, best_label = edge1, f"POLY D + KAL R"
     elif edge2 is not None: best_edge, best_label = edge2, f"KAL D + POLY R"
+    # polling Gap: market avg vs poll avg per state (from data/forecasts.csv + Ohio detail)
+    fc = FORECASTS.get(race["abbr"], {})
+    poll_dem = fc.get("poll_dem")
+    # fallback: for Ohio compute from raw polls.csv if forecasts.csv empty for OH
+    if poll_dem is None and race["abbr"] == "OH":
+        try:
+            # quick inline avg from polls.csv already cached via load? reuse simple
+            import pandas as _pd
+            _pp = Path(__file__).parent / "data" / "polls.csv"
+            if _pp.exists():
+                _dfp = _pd.read_csv(_pp)
+                _dfp.columns = [c.strip().lower() for c in _dfp.columns]
+                if "brown" in _dfp.columns:
+                    poll_dem = float(_dfp["brown"].mean())
+        except: pass
+    market_avg = None
+    if p_dem is not None and k_dem_mid is not None: market_avg = (p_dem + k_dem_mid)/2*100
+    elif p_dem is not None: market_avg = p_dem*100
+    elif k_dem_mid is not None: market_avg = k_dem_mid*100
+    gap = (market_avg - poll_dem) if market_avg is not None and poll_dem is not None else None
     rows.append({
         "race": race["state"], "abbr": race["abbr"], "poly_dem": p_dem, "kal_dem": k_dem_mid,
         "p_dem_ask": p_dem_ask, "p_rep_ask": p_rep_ask, "k_dem_ask": k_dem_ask, "k_rep_ask": k_rep_ask,
@@ -222,6 +270,7 @@ for race in RACES:
         "best_edge": best_edge, "best_label": best_label, "has_arb": has_arb and size_ok,
         "best_dem_ask": best_dem_ask, "best_dem_venue": best_dem_venue, "best_rep_ask": best_rep_ask, "best_rep_venue": best_rep_venue,
         "hold": hold, "p_ok": p["ok"], "k_ok": k["ok"], "p_err": p.get("err"), "k_err": k.get("err"),
+        "poll_dem": poll_dem, "poll_rep": fc.get("poll_rep"), "rating": fc.get("rating"), "gap": gap, "market_avg": market_avg,
         "p": p, "k": k, "note": race["note"]
     })
 
@@ -250,16 +299,25 @@ c2.markdown(f'<div class="kpi"><div class="l">Arbs found</div><div class="v">{n_
 c3.markdown(f'<div class="kpi"><div class="l">Avg spread · hold</div><div class="v">{avg_spread:.1f}¢ · {avg_hold*100:.1f}¢</div><div class="d">Spread Poly–Kal Dem · hold best D+R</div></div>', unsafe_allow_html=True)
 c4.markdown(f'<div class="kpi"><div class="l">Paper P&L (unreal)</div><div class="v">${mtm:+.2f}</div><div class="d">Cash ${st.session_state.cash:,.2f} · {len(st.session_state.positions)} open</div></div>', unsafe_allow_html=True)
 
-tab_odds, tab_paper, tab_polls = st.tabs(["Odds Screen — Poly vs Kalshi", "Paper Trader", "Polls vs Market (Ohio)"])
+tab_odds, tab_paper, tab_polls = st.tabs(["Odds Screen — Poly vs Kalshi", "Paper Trader", "Polls vs Market"])
 
 with tab_odds:
-    # filter bar like OddsJam
-    f1, f2, f3 = st.columns([1.2,1,1])
+    # filter bar like OddsJam — now with Gap sort and poll delta
+    avg_gap = sum(r["gap"] for r in rows if r["gap"] is not None) / max(1, sum(1 for r in rows if r["gap"] is not None))
+    n_with_poll = sum(1 for r in rows if r["poll_dem"] is not None)
+    c_gap, c_info = st.columns([1,2])
+    with c_gap:
+        st.caption(f"Poll vs Market: {n_with_poll}/{len(RACES)} races have poll avg (edit data/forecasts.csv). Avg gap market−poll: {avg_gap:+.1f} pts" if n_with_poll else "Add poll avg to data/forecasts.csv to see Gap (market−poll) per race — currently only Ohio has poll avg.")
+    with c_info:
+        st.caption("Gap = (Poly+Kal)/2 − poll Dem %. Same delta? Sort by Gap to see if all books are +3 pts Dem vs polls or pricing differs.")
+    f1, f2, f3, f4 = st.columns([1,1,1,1])
     with f1:
         arb_only = st.checkbox("Show arb only", value=False, help="Only rows where best cross-book edge ≥ min edge and size ≥ threshold")
     with f2:
-        sort_by = st.selectbox("Sort", ["Best edge ↓", "Spread ↓", "Race A–Z"], index=0)
+        sort_by = st.selectbox("Sort", ["Best edge ↓", "Gap ↓ (market more Dem)", "Gap ↑ (poll more Dem)", "Spread ↓", "Race A–Z"], index=0)
     with f3:
+        show_poll = st.checkbox("Show Poll & Gap", value=True)
+    with f4:
         st.caption("Best price highlighted green. Edge = 1 − (ask₁+ask₂+fees).")
     # filter + sort
     view = rows
@@ -267,6 +325,10 @@ with tab_odds:
         view = [r for r in view if r["has_arb"]]
     if sort_by == "Best edge ↓":
         view = sorted(view, key=lambda r: (r["best_edge"] if r["best_edge"] is not None else -999), reverse=True)
+    elif sort_by == "Gap ↓ (market more Dem)":
+        view = sorted(view, key=lambda r: (r["gap"] if r["gap"] is not None else -999), reverse=True)
+    elif sort_by == "Gap ↑ (poll more Dem)":
+        view = sorted(view, key=lambda r: (r["gap"] if r["gap"] is not None else 999))
     elif sort_by == "Spread ↓":
         view = sorted(view, key=lambda r: (r["spread"] if r["spread"] is not None else -1), reverse=True)
     else:
@@ -274,11 +336,17 @@ with tab_odds:
     if not view:
         st.info("No races match filter. Try lowering Min edge or unchecking 'Show arb only'.")
     else:
-        # build OddsJam-like HTML table
-        head = """<div class="odds-wrap"><div class="odds-head"><div class="t">Senate 2026 — book comparison</div><div class="s">Ask to buy · best ask highlighted · fee-aware · cached 60s</div></div>
-        <table class="oj-table"><thead><tr>
-        <th>Race</th><th>Poly Dem</th><th>Kal Dem</th><th>Poly Rep</th><th>Kal Rep</th><th>Best combo (edge)</th><th>Edge</th><th>Size ok</th><th>Status</th>
-        </tr></thead><tbody>"""
+        # build OddsJam-like HTML table — with Poll & Gap when enabled
+        if show_poll:
+            head = """<div class="odds-wrap"><div class="odds-head"><div class="t">Senate 2026 — book comparison</div><div class="s">Ask to buy · best ask highlighted · Gap = market avg − poll Dem % · cached 60s</div></div>
+            <table class="oj-table"><thead><tr>
+            <th>Race</th><th>Poly Dem</th><th>Kal Dem</th><th>Poly Rep</th><th>Kal Rep</th><th>Poll Dem</th><th>Gap</th><th>Best combo (edge)</th><th>Edge</th><th>Status</th>
+            </tr></thead><tbody>"""
+        else:
+            head = """<div class="odds-wrap"><div class="odds-head"><div class="t">Senate 2026 — book comparison</div><div class="s">Ask to buy · best ask highlighted · fee-aware · cached 60s</div></div>
+            <table class="oj-table"><thead><tr>
+            <th>Race</th><th>Poly Dem</th><th>Kal Dem</th><th>Poly Rep</th><th>Kal Rep</th><th>Best combo (edge)</th><th>Edge</th><th>Size ok</th><th>Status</th>
+            </tr></thead><tbody>"""
         body = ""
         def fmt(v):
             return f"{v*100:.1f}¢" if v is not None else '<span class="dim">—</span>'
@@ -310,22 +378,49 @@ with tab_odds:
             else:
                 edge_html = '<span class="dim">—</span>'
             status = '<span class="badge-arb">ARB</span>' if r["has_arb"] else '<span class="badge-no">—</span>'
-            # err handling
             if not r["p_ok"] or not r["k_ok"]:
                 err = r["p_err"] or r["k_err"] or "no market"
                 status = f'<span class="dim" title="{err}">err</span>'
             size_lab = "✓" if r["has_arb"] else ("—" if r["p_ok"] and r["k_ok"] else "—")
-            body += f"""<tr>
-            <td><div class="race-name">{r["abbr"]} <span style="font-weight:400;color:#8a919e">{r["race"].replace(r["abbr"],"").replace("(","").replace(")","").strip()}</span></div><div class="race-note">{r["note"]}</div></td>
-            <td>{cell(r["p_dem_ask"], is_best_poly_dem, r["p_dem_bid"])}</td>
-            <td>{cell(r["k_dem_ask"], is_best_kal_dem, r["k_dem_bid"])}</td>
-            <td>{cell(r["p_rep_ask"], is_best_poly_rep, r["p_rep_bid"])}</td>
-            <td>{cell(r["k_rep_ask"], is_best_kal_rep, r["k_rep_bid"])}</td>
-            <td style="max-width:190px;white-space:normal;font-size:11px;color:#8a919e">{r["best_label"] or '<span class="dim">—</span>'}</td>
-            <td>{edge_html}</td>
-            <td>{size_lab}</td>
-            <td>{status}</td>
-            </tr>"""
+            # poll & gap cells
+            if show_poll:
+                poll_s = f"{r['poll_dem']:.1f}%" if r["poll_dem"] is not None else '<span class="dim">—</span>'
+                if r["poll_dem"] is not None:
+                    poll_s += f'<div class="book-lbl">{r["rating"]}</div>' if r["rating"] else ""
+                else:
+                    poll_s += f'<div class="book-lbl">{r["rating"] or "add to forecasts.csv"}</div>'
+                if r["gap"] is not None:
+                    gap_c = r["gap"]
+                    gap_cls = "edge-pos" if gap_c > 1 else ("edge-neg" if gap_c < -1 else "dim")
+                    gap_s = f'<span class="{gap_cls}">{gap_c:+.1f}</span>'
+                    gap_s += f'<div class="book-lbl">mkt {r["market_avg"]:.1f}%</div>'
+                else:
+                    gap_s = '<span class="dim">—</span>'
+            if show_poll:
+                body += f"""<tr>
+                <td><div class="race-name">{r["abbr"]} <span style="font-weight:400;color:#8a919e">{r["race"].replace(r["abbr"],"").replace("(","").replace(")","").strip()}</span></div><div class="race-note">{r["note"]}</div><div class="book-lbl">{r["rating"]}</div></td>
+                <td>{cell(r["p_dem_ask"], is_best_poly_dem, r["p_dem_bid"])}</td>
+                <td>{cell(r["k_dem_ask"], is_best_kal_dem, r["k_dem_bid"])}</td>
+                <td>{cell(r["p_rep_ask"], is_best_poly_rep, r["p_rep_bid"])}</td>
+                <td>{cell(r["k_rep_ask"], is_best_kal_rep, r["k_rep_bid"])}</td>
+                <td style="text-align:center">{poll_s}</td>
+                <td style="text-align:center">{gap_s}</td>
+                <td style="max-width:170px;white-space:normal;font-size:11px;color:#8a919e">{r["best_label"] or '<span class="dim">—</span>'}</td>
+                <td>{edge_html}</td>
+                <td>{status}</td>
+                </tr>"""
+            else:
+                body += f"""<tr>
+                <td><div class="race-name">{r["abbr"]} <span style="font-weight:400;color:#8a919e">{r["race"].replace(r["abbr"],"").replace("(","").replace(")","").strip()}</span></div><div class="race-note">{r["note"]}</div></td>
+                <td>{cell(r["p_dem_ask"], is_best_poly_dem, r["p_dem_bid"])}</td>
+                <td>{cell(r["k_dem_ask"], is_best_kal_dem, r["k_dem_bid"])}</td>
+                <td>{cell(r["p_rep_ask"], is_best_poly_rep, r["p_rep_bid"])}</td>
+                <td>{cell(r["k_rep_ask"], is_best_kal_rep, r["k_rep_bid"])}</td>
+                <td style="max-width:190px;white-space:normal;font-size:11px;color:#8a919e">{r["best_label"] or '<span class="dim">—</span>'}</td>
+                <td>{edge_html}</td>
+                <td>{size_lab}</td>
+                <td>{status}</td>
+                </tr>"""
         foot = "</tbody></table></div>"
         st.markdown(head+body+foot, unsafe_allow_html=True)
         st.caption("Green = best ask for that outcome. Edge uses asks + fees: Poly taker % + Kalshi base×price×(1-price). Size = Kalshi ask size or volume proxy. Ohio example now ~99.5¢ total → no arb after fees.")
@@ -420,8 +515,24 @@ with tab_paper:
         st.caption("Paper only. Best price green in Odds Screen tells you where to buy cheapest.")
 
 with tab_polls:
-    st.markdown("#### Polls vs Market — Ohio (from `data/polls.csv`)")
-    st.caption("Edit `data/polls.csv` and `git push` — avg recomputes, no RCP scrape needed (Cloudflare-blocked).")
+    st.markdown("#### Polls vs Market — all races (from `data/forecasts.csv` + Ohio detail)")
+    st.caption("Edit `data/forecasts.csv` (poll_dem per state, 270toWin rating) and `data/polls.csv` for Ohio detail — cached 1h. Gap = market avg − poll Dem %." )
+    # summary table for all races
+    try:
+        summ = []
+        for r in rows:
+            poll_s = f"{r['poll_dem']:.1f}%" if r["poll_dem"] is not None else "—"
+            m_s = f"{r['market_avg']:.1f}%" if r["market_avg"] is not None else "—"
+            gap_s = f"{r['gap']:+.1f}" if r["gap"] is not None else "—"
+            same = "market more Dem" if r["gap"] is not None and r["gap"]>0 else "poll more Dem" if r["gap"] is not None and r["gap"]<0 else ""
+            summ.append({"Race": r["race"], "Rating": r["rating"] or "—", "Poll Dem": poll_s, "Market avg": m_s, "Gap": gap_s, "Delta": same})
+        st.dataframe(pd.DataFrame(summ), hide_index=True, use_container_width=True)
+        st.caption("Are all prices same delta? If every Gap is +3pts, books are uniform. If Maine Gap +8 and Ohio +3.5, markets pricing Maine more Dem than polls vs Ohio.")
+    except Exception as e:
+        st.warning(f"Could not build gap summary: {e}")
+    st.divider()
+    st.markdown("#### Ohio detail — raw polls")
+    st.caption("From `data/polls.csv` (4 polls).")
     try:
         ppath = Path(__file__).parent / "data" / "polls.csv"
         dfp = pd.read_csv(ppath)
