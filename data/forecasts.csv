@@ -1,11 +1,11 @@
 abbr,state,poll_dem,poll_rep,rating,source
-OH,Ohio (Special),48.5,46.25,Toss-up,270toWin + RCP avg (4 polls: Emerson/BGSU/Suffolk/ONU)
-TX,Texas,,,Lean R,270toWin
-NC,North Carolina,,,Toss-up,270toWin
-MI,Michigan,,,Toss-up,270toWin
-GA,Georgia,,,Toss-up,270toWin
-MT,Montana,,,Likely R,270toWin
-NH,New Hampshire,,,Lean D,270toWin
-CO,Colorado,,,Likely D,270toWin
-ME,Maine,,,Lean D,270toWin
-AK,Alaska,,,Lean R,270toWin
+OH,Ohio (Special),49.3,46.7,Toss-up,"270toWin live 2026-senate-polls (scraped 2026-08-06, avg of 3-4 polls)"
+TX,Texas,47.8,44.8,Lean R,"270toWin live 2026-senate-polls (scraped 2026-08-06, avg of 3-4 polls)"
+NC,North Carolina,50.3,43.7,Toss-up,"270toWin live 2026-senate-polls (scraped 2026-08-06, avg of 3-4 polls)"
+MI,Michigan,42.3,46.7,Toss-up,"270toWin live 2026-senate-polls (scraped 2026-08-06, avg of 3-4 polls)"
+GA,Georgia,51.7,43.0,Toss-up,"270toWin live 2026-senate-polls (scraped 2026-08-06, avg of 3-4 polls)"
+MT,Montana,,,Likely R,270toWin: no clean Dem vs Rep avg (multi-candidate or no avg row) — update manually
+NH,New Hampshire,,,Lean D,270toWin: no clean Dem vs Rep avg (multi-candidate or no avg row) — update manually
+CO,Colorado,,,Likely D,270toWin: no clean Dem vs Rep avg (multi-candidate or no avg row) — update manually
+ME,Maine,,,Lean D,270toWin: no clean Dem vs Rep avg (multi-candidate or no avg row) — update manually
+AK,Alaska,,,Lean R,270toWin: no clean Dem vs Rep avg (multi-candidate or no avg row) — update manually
