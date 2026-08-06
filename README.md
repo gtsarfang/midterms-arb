@@ -1,56 +1,71 @@
 # 2026 Midterms — Senate Arb Scanner + Paper Trader
 
-Midterms Senate (Ohio Special + 9 toss-ups) — Poly vs Kalshi `SENATE*-26`, fee + size aware, paper $10k. Built from the Ohio one-stop discussion.
+Midterms Senate (Ohio Special + 9 toss-ups) — Poly vs Kalshi `SENATE*-26`, fee + size aware, **paper $10k — read-only, no execution**.
 
-**Dashboard:** `streamlit run app.py` → http://localhost:8501  
-**Bot CLI:** `python bot.py --once` or `--loop` → Telegram when arb
-**Tetris demo also in repo:** `open index.html` (single-file, zero deps)
+> **Paper only, not a live trading bot.** This is a spread scanner + paper ledger for education. It alerts when `ask_poly + ask_kalshi + fees < $1.00`, but does not place orders, hedge, or manage fills. See Disclaimer.
+
+**Dashboard (primary):** `streamlit run app.py` → http://localhost:8501 — live odds comparison like OddsJam, fee+size aware. This is the product.
+
 
 ---
 
-## What it does — one-stop shop for Ohio Special 2026
+## What it does — Ohio Special + Senate toss-ups
 
-- **Markets (live):** Polymarket `ohio-senate-election-winner` (Dem 51.5¢) vs **Kalshi `SENATEOHS-26`** ([Special Senate election in Ohio](https://kalshi.com/markets/senateohs/special-senate-election-in-ohio/senateohs-26) — Dem 52.5¢ mid / Rep 47.5¢ mid) — thanks to user link, earlier search missed `SENATEOHS` vs `SENATEOH`
+- **Markets (live):** Polymarket `ohio-senate-election-winner` (Dem 51.5¢) vs **Kalshi `SENATEOHS-26`** ([Special Senate election in Ohio](https://kalshi.com/markets/senateohs/special-senate-election-in-ohio/senateohs-26) — Dem 52.5¢ mid / Rep 47.5¢ mid)
   - Parses `outcomePrices` stringified JSON, bid/ask, volume, mid; cross-venue arb `Poly Dem + Kalshi Rep < 1` fee-aware
-- **Polling (Option A — `data/polls.csv`):** RealClearPolling-style average computed from `data/polls.csv` (Brown 48.5 — Husted 46.25 avg from 4 polls) + 270toWin rating (Toss-up, scraped lightly). No RCP API — CSV is manual, cached 1h, always renders. RCP direct scrape is Cloudflare JS-challenged, so CSV is the pennies-reliable path.
-- **View:** Top KPIs (market avg vs polling avg vs spread), main chart (Poly + Kalshi vs RCP avg line), two columns (market orderbook vs poll table), arb collapsed
-- Cached `60s` (markets) / `1h` (polls) — cheap, polite
+- **Fees (unified):** Poly taker = flat % of price (slider, default 2.0%). Kalshi = `base × price × (1-price)` (slider base 7%, ≈0.7¢ at 50¢, ≈0.4¢ at 20¢) — matches `bot.py` and Kalshi schedule.
+- **Size:** Prefers executable `yes_ask_size` from Kalshi when published; falls back to volume proxy if omitted. Configurable `Min ask size $`.
+- **Polling (Option A — `data/polls.csv`):** RealClearPolling-style average from `data/polls.csv` (Brown 48.5 — Husted 46.25 avg from 4 polls). No RCP API — CSV is manual, cached 1h, always renders. RCP direct scrape is Cloudflare JS-challenged.
+- **View:** Top KPIs (markets scanned, arb after fees, avg spread, paper P&L), arb table, spread bar chart, paper trader, polls vs market.
+- Cached `60s` (markets) / `1h` (polls) — cheap, polite.
 
-## Stack & cost — pennies like Tetris
+## Stack & cost
 
 | Layer | Choice | Cost |
 |-------|--------|------|
-| Frontend | Streamlit (Python, you know it) | free |
+| Frontend | Streamlit (Python) | free |
 | Charts | Plotly | free |
-| Data | Polymarket Gamma + Data API, Kalshi elections API | free, public, no keys |
+| Data | Polymarket Gamma + Kalshi elections API (`api.elections.kalshi.com`) | free, public, no keys |
 | Hosting | Streamlit Community Cloud **or** Hugging Face Spaces (Streamlit SDK) | **free** — unlimited public apps (Cloud ~1GB RAM, sleeps after 7d) / HF 16GB no sleep |
-| LLM (optional) | Ollama local | free |
 
 No backend, no DB, no paid APIs. Push to GitHub → connect to Cloud → deploy. Egress only.
 
-## Run locally
+## Run locally — dashboard only (recommended)
+
+Your `.venv` is not committed (it's in `.gitignore`) — recreate it fresh:
 
 ```bash
+cd midterms-arb
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-
-# Dashboard (paper trader + alerter table)
-streamlit run app.py  # http://localhost:8501
-
-# Bot CLI (headless scanner — no browser)
-python bot.py --once   # single scan (for cron / GitHub Action)
-python bot.py --loop   # loop every 60s, Telegram pings when edge ≥1¢ & size ≥$500
-python bot.py --help
+streamlit run app.py  # → http://localhost:8501
 ```
 
-Set Telegram (optional) for bot alerts:
+That's it — the dashboard polls live (cached 60s) and shows the OddsJam-style book comparison. No cron, no keys.
+
+<details>
+<summary>Optional: CLI / Telegram alerts (coming soon — not needed for dashboard)</summary>
+
+Headless scanner — same arb math, for cron or alerts later:
+
+```bash
+python bot.py --once   # single scan
+python bot.py --loop   # loop every 60s, pings Telegram when edge ≥1¢ & size ≥$500
+python bot.py --help
+# tune fees without editing code:
+python bot.py --once --poly-fee 0.02 --kal-base 0.07 --min-edge 1.0 --min-size 500
+```
+
+Telegram (optional):
 ```bash
 export TELEGRAM_BOT_TOKEN="1234:ABC..."  # from @BotFather
-export TELEGRAM_CHAT_ID="123456789"      # your chat id
-python bot.py --once  # will POST to Telegram if arb, else prints "no arb"
+export TELEGRAM_CHAT_ID="123456789"
+# or copy .env.example to .env (ignored by git)
+python bot.py --once  # POSTs to Telegram if arb, else "no arb"
 ```
-On GitHub, add as repo Secrets → `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` and `.github/workflows/scan.yml` runs `bot.py --once` every minute free.
 
+GitHub Action in `.github/workflows/scan.yml` is **manual only** (`workflow_dispatch`) for now. To enable auto-runs later, uncomment the `schedule` cron and add repo Secrets `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`.
+</details>
 
 ## How polling updates (Option A)
 
@@ -81,11 +96,12 @@ date,pollster,sample,brown,husted,moe
 
 ```
 .
-├── app.py                 # Streamlit app — one-stop shop (markets + polling)
+├── app.py                 # Dashboard — OddsJam-style book comparison (primary)
+├── bot.py                 # CLI scanner — optional, for later Telegram/cron work
 ├── data/polls.csv         # RCP-style polls — edit to update average (Option A)
-├── requirements.txt       # streamlit, pandas, plotly only
-├── index.html             # Tetris demo (kept from earlier, also free)
+├── requirements.txt       # streamlit, pandas, plotly
 ├── .streamlit/config.toml # theme
+├── .github/workflows/scan.yml # manual only for now (uncomment schedule to enable)
 └── README.md
 ```
 
@@ -101,4 +117,12 @@ date,pollster,sample,brown,husted,moe
 
 ---
 
-MIT — do what you want.
+## Disclaimer — read before trading
+
+**Paper trading only — no keys, no execution. Read-only scanner for educational purposes. Not financial advice.**
+
+Arb math uses public `ask`/`mid` + fee estimates (Poly taker ~2% of price, Kalshi ~`7% × price × (1-price)`). Actual fees, slippage, size, and settlement may differ. Always verify prices directly on [Polymarket](https://polymarket.com) and [Kalshi](https://kalshi.com) before trading. Political event contracts are regulated (CFTC) and may be restricted by jurisdiction. You are responsible for compliance, risk, and tax.
+
+---
+
+MIT — see [LICENSE](LICENSE).

@@ -1,20 +1,17 @@
 """
-2026 Midterms — Arb Alerter + Paper Trader
-Politics-only, fee+size aware, read-only. Scans Senate 2026 (Ohio special + 9 toss-ups) across Poly + Kalshi SENATE*-26.
-Paper trade with fake $10k, no keys, no execution — proves edge before funding.
+2026 Midterms — Odds Screen + Paper Trader
+OddsJam-style book comparison: Poly vs Kalshi SENATE*-26, fee + size aware, read-only.
 """
-import json, re, urllib.request, urllib.parse, urllib.error
+import json, urllib.request, urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 
-st.set_page_config(page_title="2026 Midterms — Arb + Paper Trader", page_icon="🗳️", layout="wide")
+st.set_page_config(page_title="2026 Midterms — Odds Screen", page_icon="🗳️", layout="wide")
 HDR = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36", "Accept": "application/json"}
 
-# Midterms 2026 Senate — hardcode the races where both venues actually list (verified for OH, rest try)
-# Poly slugs from gamma: ohio-senate-election-winner etc. Kalshi: SENATEOHS-26 is special, SENATE{TX,NC,MI,GA,AZ,PA,WI,ME,AK,NC}-26 for regular.
 RACES = [
     {"state": "Ohio (Special)", "abbr": "OH", "poly_slug": "ohio-senate-election-winner", "kal_ticker": "SENATEOHS-26", "note": "Husted (R) vs Brown (D)"},
     {"state": "Texas", "abbr": "TX", "poly_slug": "texas-senate-election-winner", "kal_ticker": "SENATETX-26", "note": ""},
@@ -27,6 +24,17 @@ RACES = [
     {"state": "Maine", "abbr": "ME", "poly_slug": "maine-senate-election-winner", "kal_ticker": "SENATEME-26", "note": ""},
     {"state": "Alaska", "abbr": "AK", "poly_slug": "alaska-senate-election-winner", "kal_ticker": "SENATEAK-26", "note": ""},
 ]
+
+def kal_fee_dollars(price, base_rate=0.07):
+    if price is None:
+        return 0
+    try:
+        p = float(price)
+        if not (0 < p < 1):
+            return 0
+        return base_rate * p * (1 - p)
+    except:
+        return 0
 
 @st.cache_data(ttl=60)
 def fetch_poly(slug):
@@ -43,7 +51,8 @@ def fetch_poly(slug):
                 except: prices = prices.strip("[]").replace('"','').replace("'","").split(","); prices=[p.strip() for p in prices if p.strip()]
             try: yes = float(prices[0]) if prices and prices[0] not in (None,"") else None
             except: yes=None
-            return {"yes": yes, "bid": m.get("bestBid"), "ask": m.get("bestAsk"), "vol": float(m.get("volume") or 0), "liq": float(m.get("liquidity") or 0)}
+            size = float(m.get("size") or m.get("bestAskSize") or m.get("liquidity") or 0)
+            return {"yes": yes, "bid": m.get("bestBid"), "ask": m.get("bestAsk"), "vol": float(m.get("volume") or 0), "liq": float(m.get("liquidity") or 0), "size": size}
         dem = next((m for m in d.get("markets",[]) if "democrats-win" in m.get("slug","")), None)
         if not dem: dem = next((m for m in d.get("markets",[]) if "Democrats win" in m.get("question","")), None)
         rep = next((m for m in d.get("markets",[]) if "republicans-win" in m.get("slug","")), None)
@@ -71,8 +80,10 @@ def fetch_kal(ticker):
             bid, ask, last = to_f(m.get("yes_bid_dollars")), to_f(m.get("yes_ask_dollars")), to_f(m.get("last_price_dollars"))
             mid = (bid+ask)/2 if bid is not None and ask is not None else (last or bid or ask)
             vol = float(m.get("volume_fp") or 0)
-            if t.endswith("-D"): dem = {"bid": bid, "ask": ask, "last": last, "mid": mid, "vol": vol, "ticker": t}
-            elif t.endswith("-R"): rep = {"bid": bid, "ask": ask, "last": last, "mid": mid, "vol": vol, "ticker": t}
+            ask_size = float(m.get("yes_ask_size_fp") or m.get("yes_ask_size") or 0)
+            bid_size = float(m.get("yes_bid_size_fp") or m.get("yes_bid_size") or 0)
+            if t.endswith("-D"): dem = {"bid": bid, "ask": ask, "last": last, "mid": mid, "vol": vol, "size": ask_size, "bid_size": bid_size, "ticker": t}
+            elif t.endswith("-R"): rep = {"bid": bid, "ask": ask, "last": last, "mid": mid, "vol": vol, "size": ask_size, "bid_size": bid_size, "ticker": t}
         return {"ok": True, "dem": dem, "rep": rep, "title": d.get("event",{}).get("title")}
     except urllib.error.HTTPError as e:
         return {"ok": False, "err": f"{e.code} {e.reason}", "dem": None, "rep": None}
@@ -80,9 +91,10 @@ def fetch_kal(ticker):
         return {"ok": False, "err": str(e), "dem": None, "rep": None}
 
 if "cash" not in st.session_state: st.session_state.cash = 10000.0
-if "positions" not in st.session_state: st.session_state.positions = []  # list of {race, venue, side, price, size, time}
+if "positions" not in st.session_state: st.session_state.positions = []
 if "fills" not in st.session_state: st.session_state.fills = []
 
+# --- OddsJam-inspired styling ---
 st.markdown("""
 <style>
  .head h1{font-size:28px;margin:0;letter-spacing:-0.02em}
@@ -91,22 +103,46 @@ st.markdown("""
  .kpi .l{font-size:10px;letter-spacing:0.14em;text-transform:uppercase;color:#8a919e}
  .kpi .v{font-size:22px;font-weight:700;margin-top:4px}
  .kpi .d{font-size:12px;color:#8a919e}
+ .bar-pill{display:inline-block;font-size:10px;font-weight:800;letter-spacing:0.06em;padding:3px 8px;border-radius:10px;margin-right:6px}
+ .pill-poly{background:#2563eb;color:white}
+ .pill-kal{background:#059669;color:white}
+ .odds-wrap{border:1px solid #2a303c;border-radius:12px;overflow:hidden;background:#0f1115}
+ .odds-head{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:#1a1e26;border-bottom:1px solid #2a303c}
+ .odds-head .t{font-weight:700;font-size:13px}
+ .odds-head .s{color:#8a919e;font-size:11px}
+ .oj-table{width:100%;border-collapse:collapse;font-size:13px}
+ .oj-table th{background:#0f1115;color:#8a919e;font-size:10px;letter-spacing:0.1em;text-transform:uppercase;padding:10px 8px;text-align:center;border-bottom:1px solid #2a303c;white-space:nowrap}
+ .oj-table th:first-child{text-align:left;padding-left:14px}
+ .oj-table td{padding:9px 8px;text-align:center;border-bottom:1px solid #1e252f;white-space:nowrap}
+ .oj-table td:first-child{text-align:left;padding-left:14px}
+ .oj-table tr:hover td{background:#151922}
+ .price{font-weight:600;font-variant-numeric:tabular-nums}
+ .price.best{background:rgba(0,229,160,0.14);border:1px solid rgba(0,229,160,0.35);border-radius:8px;padding:4px 8px;color:#e6fff7}
+ .price.mid{color:#8a919e}
+ .edge-pos{color:#00e5a0;font-weight:800}
+ .edge-neg{color:#8a919e}
+ .badge-arb{background:#00e5a0;color:#07120f;font-weight:800;font-size:11px;padding:4px 10px;border-radius:10px}
+ .badge-no{color:#8a919e;font-size:11px;border:1px solid #2a303c;padding:3px 8px;border-radius:10px}
+ .book-lbl{font-size:9px;letter-spacing:0.08em;color:#8a919e;margin-top:2px}
+ .race-name{font-weight:700}
+ .race-note{color:#8a919e;font-size:11px}
+ .dim{color:#5a6375}
 </style>
 """, unsafe_allow_html=True)
-st.markdown('<div class="head"><h1>2026 Midterms — Senate Arb + Paper Trader</h1><div class="sub">Ohio Special + 9 toss-ups · Poly vs Kalshi SENATE*-26 · fee + size aware · paper $10k — no keys</div></div>', unsafe_allow_html=True)
+
+st.markdown('<div class="head"><h1>2026 Midterms — Odds Screen</h1><div class="sub"><span class="bar-pill pill-poly">POLY</span> <span class="bar-pill pill-kal">KALSHI</span> Ohio Special + 9 toss-ups · live book comparison · fee + size aware · paper $10k</div></div>', unsafe_allow_html=True)
 
 with st.sidebar:
-    st.header("Settings")
+    st.header("Filters")
     poly_fee = st.slider("Poly taker %", 0.0, 3.0, 2.0, 0.1)/100
-    kal_fee = st.slider("Kalshi fee %", 0.0, 1.5, 0.7, 0.1)/100
+    kal_base = st.slider("Kalshi base fee % (× price×(1-price))", 0.0, 15.0, 7.0, 0.5)/100
     min_size = st.slider("Min ask size $", 0, 5000, 500, 100)
     min_edge = st.slider("Min edge after fees (¢)", 0.0, 5.0, 1.0, 0.5)
     st.divider()
-    st.caption("Costs: public Gamma + elections.kalshi.com, cached 60s. No execution — paper only. Telegram webhook stub in code.")
+    st.caption("Fees: Poly = % of ask. Kalshi = base×price×(1-price) (≈0.7¢ at 50¢). Size prefers executable ask size, falls back to volume. Paper only.")
     if st.button("Reset paper account", type="secondary", use_container_width=True):
         st.session_state.cash = 10000.0; st.session_state.positions = []; st.session_state.fills = []; st.rerun()
     st.link_button("Kalshi Ohio: SENATEOHS-26", "https://kalshi.com/markets/senateohs/special-senate-election-in-ohio/senateohs-26", use_container_width=True)
-    st.link_button("Tetris demo", "./", use_container_width=True)
 
 # Scan
 rows = []
@@ -116,132 +152,237 @@ for race in RACES:
     p_dem = p["dem"]["yes"] if p["ok"] and p["dem"] and p["dem"]["yes"] is not None else None
     k_dem_mid = k["dem"]["mid"] if k["ok"] and k["dem"] and k["dem"]["mid"] is not None else None
     k_rep_mid = k["rep"]["mid"] if k["ok"] and k["rep"] and k["rep"]["mid"] is not None else None
-    # arb uses asks (cost to buy)
     p_dem_ask = p["dem"]["ask"] if p["ok"] and p["dem"] and p["dem"]["ask"] is not None else p_dem
     p_rep_ask = p["rep"]["ask"] if p["ok"] and p["rep"] and p["rep"]["ask"] is not None else (1-p_dem if p_dem is not None else None)
     k_dem_ask = k["dem"]["ask"] if k["ok"] and k["dem"] and k["dem"]["ask"] is not None else k_dem_mid
     k_rep_ask = k["rep"]["ask"] if k["ok"] and k["rep"] and k["rep"]["ask"] is not None else k_rep_mid
+    p_dem_bid = p["dem"]["bid"] if p["ok"] and p["dem"] and p["dem"]["bid"] is not None else None
+    p_rep_bid = p["rep"]["bid"] if p["ok"] and p["rep"] and p["rep"]["bid"] is not None else None
+    k_dem_bid = k["dem"]["bid"] if k["ok"] and k["dem"] else None
+    k_rep_bid = k["rep"]["bid"] if k["ok"] and k["rep"] else None
     arb1 = arb2 = None
     edge1 = edge2 = None
     if p_dem is not None and k_rep_mid is not None and p_dem_ask is not None and k_rep_ask is not None:
         arb1 = p_dem_ask + k_rep_ask
-        edge1 = 1 - (arb1 + poly_fee + kal_fee)
+        fee1 = poly_fee * p_dem_ask + kal_fee_dollars(k_rep_ask, kal_base)
+        edge1 = 1 - (arb1 + fee1)
     if p_rep_ask is not None and k_dem_mid is not None and k_dem_ask is not None:
-        # p_rep is Rep yes, but for arb we need Poly Rep ask + Kalshi Dem ask
         p_rep_val = p["rep"]["yes"] if p["ok"] and p["rep"] and p["rep"]["yes"] is not None else (1-p_dem if p_dem is not None else None)
         if p_rep_val is not None:
-            arb2 = p_rep_val + k_dem_ask if p["rep"]["ask"] is None else p["rep"]["ask"] + k_dem_ask
-            # fallback if rep ask missing
-            if arb2 is None: arb2 = (1-p_dem if p_dem is not None else 0.5) + k_dem_ask
-            edge2 = 1 - (arb2 + poly_fee + kal_fee)
-    # size check: use min ask size from kalshi
+            poly_rep_cost = p["rep"]["ask"] if p["rep"]["ask"] is not None else None
+            if poly_rep_cost is None:
+                arb2 = None
+            else:
+                arb2 = poly_rep_cost + k_dem_ask
+                fee2 = poly_fee * poly_rep_cost + kal_fee_dollars(k_dem_ask, kal_base)
+                edge2 = 1 - (arb2 + fee2)
     size_ok = True
     if k["ok"] and k["dem"] and k["rep"]:
-        # kal sizes are in dollars_fp, check min
-        # we don't have size in this simplified; assume ok if volume > min_size
-        tot_vol = (k["dem"]["vol"] or 0) + (k["rep"]["vol"] or 0) + (p["dem"]["vol"] if p["ok"] and p["dem"] else 0)
-        size_ok = tot_vol >= min_size
+        kal_dem_size = k["dem"].get("size") or 0
+        kal_rep_size = k["rep"].get("size") or 0
+        if kal_dem_size > 0 or kal_rep_size > 0:
+            size_ok = max(kal_dem_size, kal_rep_size) >= min_size
+            if max(kal_dem_size, kal_rep_size) == 0:
+                tot_vol = (k["dem"]["vol"] or 0) + (k["rep"]["vol"] or 0) + (p["dem"]["vol"] if p["ok"] and p["dem"] else 0)
+                size_ok = tot_vol >= min_size
+        else:
+            tot_vol = (k["dem"]["vol"] or 0) + (k["rep"]["vol"] or 0) + (p["dem"]["vol"] if p["ok"] and p["dem"] else 0)
+            size_ok = tot_vol >= min_size
     has_arb = (edge1 is not None and edge1*100 >= min_edge) or (edge2 is not None and edge2*100 >= min_edge)
     spread = abs((p_dem or 0.5) - (k_dem_mid or 0.5))*100 if p_dem is not None and k_dem_mid is not None else None
+    # best single-book prices for OddsJam highlight
+    best_dem_ask = None
+    best_dem_venue = None
+    if p_dem_ask is not None and k_dem_ask is not None:
+        if p_dem_ask <= k_dem_ask: best_dem_ask, best_dem_venue = p_dem_ask, "POLY"
+        else: best_dem_ask, best_dem_venue = k_dem_ask, "KAL"
+    elif p_dem_ask is not None: best_dem_ask, best_dem_venue = p_dem_ask, "POLY"
+    elif k_dem_ask is not None: best_dem_ask, best_dem_venue = k_dem_ask, "KAL"
+    best_rep_ask = None
+    best_rep_venue = None
+    if p_rep_ask is not None and k_rep_ask is not None:
+        if p_rep_ask <= k_rep_ask: best_rep_ask, best_rep_venue = p_rep_ask, "POLY"
+        else: best_rep_ask, best_rep_venue = k_rep_ask, "KAL"
+    elif p_rep_ask is not None: best_rep_ask, best_rep_venue = p_rep_ask, "POLY"
+    elif k_rep_ask is not None: best_rep_ask, best_rep_venue = k_rep_ask, "KAL"
+    # hold if you took best of each outcome (not cross-venue arb, just best price per side)
+    hold = (best_dem_ask + best_rep_ask) if best_dem_ask is not None and best_rep_ask is not None else None
+    best_edge = None
+    best_label = None
+    if edge1 is not None and edge2 is not None:
+        if edge1 >= edge2: best_edge, best_label = edge1, f"POLY D {p_dem_ask*100:.1f}¢ + KAL R {k_rep_ask*100:.1f}¢"
+        else: best_edge, best_label = edge2, f"KAL D {k_dem_ask*100:.1f}¢ + POLY R {p_rep_ask*100:.1f}¢"
+    elif edge1 is not None: best_edge, best_label = edge1, f"POLY D + KAL R"
+    elif edge2 is not None: best_edge, best_label = edge2, f"KAL D + POLY R"
     rows.append({
         "race": race["state"], "abbr": race["abbr"], "poly_dem": p_dem, "kal_dem": k_dem_mid,
-        "spread": spread, "arb1": arb1, "arb2": arb2, "edge1": edge1, "edge2": edge2, "has_arb": has_arb and size_ok,
-        "p_ok": p["ok"], "k_ok": k["ok"], "p_err": p.get("err"), "k_err": k.get("err"),
-        "p_dem_ask": p_dem_ask, "k_dem_ask": k_dem_ask, "k_rep_ask": k_rep_ask,
+        "p_dem_ask": p_dem_ask, "p_rep_ask": p_rep_ask, "k_dem_ask": k_dem_ask, "k_rep_ask": k_rep_ask,
+        "p_dem_bid": p_dem_bid, "p_rep_bid": p_rep_bid, "k_dem_bid": k_dem_bid, "k_rep_bid": k_rep_bid,
+        "spread": spread, "arb1": arb1, "arb2": arb2, "edge1": edge1, "edge2": edge2,
+        "best_edge": best_edge, "best_label": best_label, "has_arb": has_arb and size_ok,
+        "best_dem_ask": best_dem_ask, "best_dem_venue": best_dem_venue, "best_rep_ask": best_rep_ask, "best_rep_venue": best_rep_venue,
+        "hold": hold, "p_ok": p["ok"], "k_ok": k["ok"], "p_err": p.get("err"), "k_err": k.get("err"),
         "p": p, "k": k, "note": race["note"]
     })
 
-# KPIs
+# KPIs — OddsJam-style top bar
 n_ok = sum(1 for r in rows if r["p_ok"] and r["k_ok"])
 n_arb = sum(1 for r in rows if r["has_arb"])
 avg_spread = sum(r["spread"] for r in rows if r["spread"] is not None) / max(1, sum(1 for r in rows if r["spread"] is not None))
-c1,c2,c3,c4 = st.columns(4)
-c1.markdown(f'<div class="kpi"><div class="l">Markets scanned</div><div class="v">{n_ok}/{len(RACES)}</div><div class="d">Poly + Kalshi both ok</div></div>', unsafe_allow_html=True)
-c2.markdown(f'<div class="kpi"><div class="l">Arb after fees</div><div class="v">{n_arb}</div><div class="d">≥{min_edge:.1f}¢ & size ≥${min_size:,}</div></div>', unsafe_allow_html=True)
-c3.markdown(f'<div class="kpi"><div class="l">Avg spread (Dem)</div><div class="v">{avg_spread:.1f}¢</div><div class="d">Poly vs Kalshi Dem</div></div>', unsafe_allow_html=True)
+avg_hold = sum(r["hold"] for r in rows if r["hold"] is not None) / max(1, sum(1 for r in rows if r["hold"] is not None))
 # paper P&L
 total_cost = sum(f["cost"] for f in st.session_state.fills)
-# mark positions to current mids
 mtm = 0
 for pos in st.session_state.positions:
     race = next((r for r in rows if r["race"]==pos["race"]), None)
     if not race: continue
     cur = None
-    if pos["venue"]=="Polymarket": cur = race["p_dem_ask"] if pos["side"]=="Dem" else (1-race["poly_dem"] if race["poly_dem"] else None)
-    else: cur = race["kal_dem"]["mid"] if race["kal_dem"] and pos["side"]=="Dem" else race["k_rep_ask"]
-    # simplify: use mid
-    if pos["venue"]=="Polymarket": cur = race["poly_dem"] if pos["side"]=="Dem" else (1-race["poly_dem"] if race["poly_dem"] else None)
-    else: cur = race["k_dem_mid"] if pos["side"]=="Dem" else (1-race["k_dem_mid"] if race["k_dem_mid"] else None)
+    if pos["venue"] == "Polymarket":
+        cur = race["poly_dem"] if pos["side"] == "Dem" else (1 - race["poly_dem"] if race["poly_dem"] is not None else None)
+    else:
+        if pos["side"] == "Dem": cur = race["kal_dem"]
+        else: cur = (1 - race["kal_dem"]) if race["kal_dem"] is not None else race["k_rep_ask"]
     if cur is not None:
-        mtm += (cur - pos["price"]) * pos["size"] * 100  # price in 0-1, size in contracts $1
-c4.markdown(f'<div class="kpi"><div class="l">Paper P&L (unrealized)</div><div class="v">${mtm:+.2f}</div><div class="d">Cash ${st.session_state.cash:,.2f} · {len(st.session_state.positions)} open</div></div>', unsafe_allow_html=True)
+        mtm += (cur - pos["price"]) * pos["size"]
+c1,c2,c3,c4 = st.columns(4)
+c1.markdown(f'<div class="kpi"><div class="l">Books live</div><div class="v">{n_ok}/{len(RACES)}</div><div class="d">Poly + Kalshi both ok</div></div>', unsafe_allow_html=True)
+c2.markdown(f'<div class="kpi"><div class="l">Arbs found</div><div class="v">{n_arb}</div><div class="d">≥{min_edge:.1f}¢ & size ≥${min_size:,}</div></div>', unsafe_allow_html=True)
+c3.markdown(f'<div class="kpi"><div class="l">Avg spread · hold</div><div class="v">{avg_spread:.1f}¢ · {avg_hold*100:.1f}¢</div><div class="d">Spread Poly–Kal Dem · hold best D+R</div></div>', unsafe_allow_html=True)
+c4.markdown(f'<div class="kpi"><div class="l">Paper P&L (unreal)</div><div class="v">${mtm:+.2f}</div><div class="d">Cash ${st.session_state.cash:,.2f} · {len(st.session_state.positions)} open</div></div>', unsafe_allow_html=True)
 
-tab_arb, tab_paper, tab_polls = st.tabs(["Alerter — Senate 2026", "Paper Trader", "Polls vs Market (Ohio)"])
+tab_odds, tab_paper, tab_polls = st.tabs(["Odds Screen — Poly vs Kalshi", "Paper Trader", "Polls vs Market (Ohio)"])
 
-with tab_arb:
-    st.caption("Fee+size aware. `arb = ask_poly + ask_kalshi + fees < 1.00`. Ohio now 99.5¢ ask → no arb after fees. Table is live, cached 60s.")
-    # Build display df
-    disp = []
-    for r in rows:
-        poly_s = f"{r['poly_dem']*100:.1f}¢" if r["poly_dem"] is not None else "—" if r["p_ok"] else f"err {r['p_err'][:20]}"
-        kal_s = f"{r['kal_dem']*100:.1f}¢" if r["kal_dem"] is not None else "—" if r["k_ok"] else f"err {r['k_err'][:20] if r['k_err'] else 'no market'}"
-        spread_s = f"{r['spread']:.1f}¢" if r["spread"] is not None else "—"
-        edge_s = ""
-        if r["edge1"] is not None or r["edge2"] is not None:
-            e1 = f"D+R:{r['edge1']*100:+.1f}¢" if r["edge1"] is not None else ""
-            e2 = f"R+D:{r['edge2']*100:+.1f}¢" if r["edge2"] is not None else ""
-            edge_s = " | ".join([x for x in [e1,e2] if x])
-        flag = "🟢 arb" if r["has_arb"] else "—"
-        disp.append({"Race": r["race"], "Poly Dem": poly_s, "Kalshi Dem": kal_s, "Spread": spread_s, "Edge after fees": edge_s, "Arb?": flag, "Note": r["note"]})
-    df = pd.DataFrame(disp)
-    st.dataframe(df, hide_index=True, use_container_width=True)
-    st.caption("Add more races by editing `RACES` in app.py — Poly slug + Kalshi ticker. Ohio is SENATEOHS-26 (special), others are SENATE{STATE}-26.")
-    # Chart spread
-    fig = go.Figure()
-    states = [r["abbr"] for r in rows if r["spread"] is not None]
-    spreads = [r["spread"] for r in rows if r["spread"] is not None]
-    colors = ["#00e5a0" if r["has_arb"] else "#3b82ff" for r in rows if r["spread"] is not None]
-    fig.add_bar(x=states, y=spreads, marker_color=colors, name="Poly-Kalshi Dem spread (¢)")
-    fig.add_hline(y=0, line_color="#2a303c")
-    fig.update_layout(height=260, margin=dict(l=10,r=10,t=10,b=10), yaxis_title="Spread ¢ (Poly Dem - Kalshi Dem)", plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)")
-    fig.update_yaxes(gridcolor="#1e252f"); fig.update_xaxes(gridcolor="#1e252f")
-    st.plotly_chart(fig, use_container_width=True)
+with tab_odds:
+    # filter bar like OddsJam
+    f1, f2, f3 = st.columns([1.2,1,1])
+    with f1:
+        arb_only = st.checkbox("Show arb only", value=False, help="Only rows where best cross-book edge ≥ min edge and size ≥ threshold")
+    with f2:
+        sort_by = st.selectbox("Sort", ["Best edge ↓", "Spread ↓", "Race A–Z"], index=0)
+    with f3:
+        st.caption("Best price highlighted green. Edge = 1 − (ask₁+ask₂+fees).")
+    # filter + sort
+    view = rows
+    if arb_only:
+        view = [r for r in view if r["has_arb"]]
+    if sort_by == "Best edge ↓":
+        view = sorted(view, key=lambda r: (r["best_edge"] if r["best_edge"] is not None else -999), reverse=True)
+    elif sort_by == "Spread ↓":
+        view = sorted(view, key=lambda r: (r["spread"] if r["spread"] is not None else -1), reverse=True)
+    else:
+        view = sorted(view, key=lambda r: r["race"])
+    if not view:
+        st.info("No races match filter. Try lowering Min edge or unchecking 'Show arb only'.")
+    else:
+        # build OddsJam-like HTML table
+        head = """<div class="odds-wrap"><div class="odds-head"><div class="t">Senate 2026 — book comparison</div><div class="s">Ask to buy · best ask highlighted · fee-aware · cached 60s</div></div>
+        <table class="oj-table"><thead><tr>
+        <th>Race</th><th>Poly Dem</th><th>Kal Dem</th><th>Poly Rep</th><th>Kal Rep</th><th>Best combo (edge)</th><th>Edge</th><th>Size ok</th><th>Status</th>
+        </tr></thead><tbody>"""
+        body = ""
+        def fmt(v):
+            return f"{v*100:.1f}¢" if v is not None else '<span class="dim">—</span>'
+        def cell(price, is_best, bid=None):
+            if price is None:
+                return '<span class="dim">—</span>'
+            cls = "price best" if is_best and price is not None else "price"
+            s = f'<span class="{cls}">{price*100:.1f}¢</span>'
+            if bid is not None:
+                s += f'<div class="book-lbl">{bid*100:.1f}¢ bid</div>'
+            return s
+        for r in view:
+            # best flags
+            is_best_poly_dem = r["best_dem_venue"]=="POLY" and r["p_dem_ask"] is not None and r["k_dem_ask"] is not None
+            is_best_kal_dem = r["best_dem_venue"]=="KAL" and r["p_dem_ask"] is not None and r["k_dem_ask"] is not None
+            # if only one venue has price, that one is best by default
+            if r["best_dem_venue"]=="POLY" and r["k_dem_ask"] is None and r["p_dem_ask"] is not None: is_best_poly_dem = True
+            if r["best_dem_venue"]=="KAL" and r["p_dem_ask"] is None and r["k_dem_ask"] is not None: is_best_kal_dem = True
+            is_best_poly_rep = r["best_rep_venue"]=="POLY" and r["p_rep_ask"] is not None and r["k_rep_ask"] is not None
+            is_best_kal_rep = r["best_rep_venue"]=="KAL" and r["p_rep_ask"] is not None and r["k_rep_ask"] is not None
+            if r["best_rep_venue"]=="POLY" and r["k_rep_ask"] is None and r["p_rep_ask"] is not None: is_best_poly_rep = True
+            if r["best_rep_venue"]=="KAL" and r["p_rep_ask"] is None and r["k_rep_ask"] is not None: is_best_kal_rep = True
+            # edge display
+            if r["best_edge"] is not None:
+                edge_c = r["best_edge"]*100
+                edge_html = f'<span class="{"edge-pos" if edge_c>=min_edge else "edge-neg"}">{edge_c:+.1f}¢</span>'
+                if r["best_label"]:
+                    edge_html += f'<div class="book-lbl">{r["best_label"]}</div>'
+            else:
+                edge_html = '<span class="dim">—</span>'
+            status = '<span class="badge-arb">ARB</span>' if r["has_arb"] else '<span class="badge-no">—</span>'
+            # err handling
+            if not r["p_ok"] or not r["k_ok"]:
+                err = r["p_err"] or r["k_err"] or "no market"
+                status = f'<span class="dim" title="{err}">err</span>'
+            size_lab = "✓" if r["has_arb"] else ("—" if r["p_ok"] and r["k_ok"] else "—")
+            body += f"""<tr>
+            <td><div class="race-name">{r["abbr"]} <span style="font-weight:400;color:#8a919e">{r["race"].replace(r["abbr"],"").replace("(","").replace(")","").strip()}</span></div><div class="race-note">{r["note"]}</div></td>
+            <td>{cell(r["p_dem_ask"], is_best_poly_dem, r["p_dem_bid"])}</td>
+            <td>{cell(r["k_dem_ask"], is_best_kal_dem, r["k_dem_bid"])}</td>
+            <td>{cell(r["p_rep_ask"], is_best_poly_rep, r["p_rep_bid"])}</td>
+            <td>{cell(r["k_rep_ask"], is_best_kal_rep, r["k_rep_bid"])}</td>
+            <td style="max-width:190px;white-space:normal;font-size:11px;color:#8a919e">{r["best_label"] or '<span class="dim">—</span>'}</td>
+            <td>{edge_html}</td>
+            <td>{size_lab}</td>
+            <td>{status}</td>
+            </tr>"""
+        foot = "</tbody></table></div>"
+        st.markdown(head+body+foot, unsafe_allow_html=True)
+        st.caption("Green = best ask for that outcome. Edge uses asks + fees: Poly taker % + Kalshi base×price×(1-price). Size = Kalshi ask size or volume proxy. Ohio example now ~99.5¢ total → no arb after fees.")
+    # spread chart — OddsJam-style bar
+    if any(r["spread"] is not None for r in rows):
+        fig = go.Figure()
+        states = [r["abbr"] for r in rows if r["spread"] is not None]
+        spreads = [r["spread"] for r in rows if r["spread"] is not None]
+        colors = ["#00e5a0" if r["has_arb"] else "#3b82ff" for r in rows if r["spread"] is not None]
+        fig.add_bar(x=states, y=spreads, marker_color=colors, name="Poly−Kal Dem spread")
+        fig.add_hline(y=0, line_color="#2a303c")
+        fig.update_layout(height=220, margin=dict(l=10,r=10,t=10,b=10), yaxis_title="Spread ¢", plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)")
+        fig.update_yaxes(gridcolor="#1e252f"); fig.update_xaxes(gridcolor="#1e252f")
+        st.plotly_chart(fig, use_container_width=True)
 
 with tab_paper:
-    st.markdown("#### Paper trade — fake $10k, live prices, no keys")
+    st.markdown("#### Paper trade — fake $10k, live best asks, no keys")
     colA, colB = st.columns([1,1.2], gap="large")
     with colA:
         with st.form("paper_buy"):
             race_names = [r["race"] for r in rows if r["p_ok"] or r["k_ok"]]
+            if not race_names:
+                st.warning("No markets loaded — check APIs.")
+                race_names = [r["state"] for r in RACES]
             race_sel = st.selectbox("Race", race_names, index=0)
             venue = st.selectbox("Venue", ["Polymarket", "Kalshi"])
             side = st.selectbox("Side", ["Dem", "Rep"])
             size = st.number_input("Contracts ($1 notional each)", min_value=1, max_value=1000, value=10, step=1)
-            st.caption("Price = current ask (cost to buy). Fee added to cost. No execution — ledger only.")
+            st.caption("Price = current ask. Fee added to cost. Ledger only — no execution.")
             submitted = st.form_submit_button("Paper Buy", use_container_width=True)
             if submitted:
-                r = next(x for x in rows if x["race"]==race_sel)
-                price = None
-                if venue=="Polymarket":
-                    if side=="Dem": price = r["p_dem_ask"] or r["poly_dem"]
-                    else: price = (r["p"]["rep"]["ask"] if r["p"]["ok"] and r["p"]["rep"] and r["p"]["rep"]["ask"] else (1-r["poly_dem"] if r["poly_dem"] else None))
-                    fee = poly_fee
+                r = next((x for x in rows if x["race"]==race_sel), None)
+                if not r:
+                    st.error("Race not found in live scan.")
                 else:
-                    if side=="Dem": price = r["k_dem_ask"] if r["k_dem_mid"] is not None else None
-                    else: price = r["k_rep_ask"] if r["k_rep_ask"] else (1-r["k_dem_mid"] if r["k_dem_mid"] else None)
-                    fee = kal_fee
-                if price is None:
-                    st.error("No price for that venue/side — race may have no Kalshi market yet.")
-                else:
-                    cost = price * size * (1+fee)  # fee on notional
-                    if cost > st.session_state.cash:
-                        st.error(f"Not enough cash: need ${cost:.2f}, have ${st.session_state.cash:.2f}")
+                    price = None
+                    if venue=="Polymarket":
+                        if side=="Dem": price = r["p_dem_ask"] or r["poly_dem"]
+                        else: price = (r["p"]["rep"]["ask"] if r["p"]["ok"] and r["p"]["rep"] and r["p"]["rep"]["ask"] else (1-r["poly_dem"] if r["poly_dem"] else None))
+                        fee = poly_fee * (price or 0)
                     else:
-                        st.session_state.cash -= cost
-                        st.session_state.positions.append({"race": race_sel, "venue": venue, "side": side, "price": price, "size": size, "cost": cost, "time": datetime.now(timezone.utc).isoformat()})
-                        st.session_state.fills.append({"race": race_sel, "venue": venue, "side": side, "price": price, "size": size, "cost": cost, "fee": fee})
-                        st.success(f"Bought {size} {side} on {venue} {race_sel} @ {price*100:.1f}¢ (fee {fee*100:.1f}%) — cost ${cost:.2f}")
-                        st.rerun()
+                        if side=="Dem": price = r["k_dem_ask"] if r["k_dem_ask"] is not None else r["kal_dem"]
+                        else: price = r["k_rep_ask"] if r["k_rep_ask"] is not None else (1-r["kal_dem"] if r["kal_dem"] is not None else None)
+                        fee = kal_fee_dollars(price, kal_base) if price is not None else 0
+                    if price is None:
+                        st.error("No price for that venue/side — race may have no Kalshi market yet.")
+                    else:
+                        fee_dollars = fee * size
+                        cost = price * size + fee_dollars
+                        if cost > st.session_state.cash:
+                            st.error(f"Not enough cash: need ${cost:.2f}, have ${st.session_state.cash:.2f}")
+                        else:
+                            st.session_state.cash -= cost
+                            st.session_state.positions.append({"race": race_sel, "venue": venue, "side": side, "price": price, "size": size, "cost": cost, "fee": fee, "time": datetime.now(timezone.utc).isoformat()})
+                            st.session_state.fills.append({"race": race_sel, "venue": venue, "side": side, "price": price, "size": size, "cost": cost, "fee": fee})
+                            st.success(f"Bought {size} {side} on {venue} {race_sel} @ {price*100:.1f}¢ (fee {fee*100:.1f}¢) — cost ${cost:.2f}")
+                            st.rerun()
         st.divider()
         st.markdown(f"**Cash:** ${st.session_state.cash:,.2f} · **Positions:** {len(st.session_state.positions)}")
         if st.session_state.positions:
@@ -250,7 +391,6 @@ with tab_paper:
             pdf["cost$"] = pdf["cost"].round(2)
             st.dataframe(pdf[["race","venue","side","price¢","size","cost$"]], hide_index=True, use_container_width=True)
             if st.button("Close all (mark to mid)"):
-                # realize P&L vs current mids
                 for pos in list(st.session_state.positions):
                     r = next((x for x in rows if x["race"]==pos["race"]), None)
                     if not r: continue
@@ -264,15 +404,11 @@ with tab_paper:
                 st.rerun()
     with colB:
         if st.session_state.fills:
-            # P&L over time (simple: cumulative cost vs current mtm)
-            # Build equity curve from fills
             equity = []
             cash = 10000
             for f in st.session_state.fills:
                 cash -= f["cost"]
                 equity.append(cash)
-            # current equity with mtm
-            cur_equity = st.session_state.cash + sum((pos["price"]*pos["size"] for pos in st.session_state.positions)) + mtm  # simplified
             fig2 = go.Figure()
             fig2.add_trace(go.Scatter(y=equity, mode="lines+markers", name="Cash after buys"))
             fig2.add_hline(y=10000, line_dash="dash", line_color="#2a303c", annotation_text="Start $10k")
@@ -280,8 +416,8 @@ with tab_paper:
             fig2.update_yaxes(gridcolor="#1e252f"); fig2.update_xaxes(gridcolor="#1e252f", title="Fills")
             st.plotly_chart(fig2, use_container_width=True)
         else:
-            st.info("No paper trades yet — pick a race on the left and buy. Try Ohio Dem on Kalshi (52.5¢ mid) vs Poly (51.5¢) to test spread.")
-        st.caption("This is paper only. For live alerter, add Telegram webhook: set TELEGRAM_BOT_TOKEN + CHAT_ID as Streamlit secrets and we'll `POST` when `has_arb` flips true.")
+            st.info("No paper trades yet — pick a race on the left and buy. Ohio Dem on Kalshi 53¢ ask vs Poly 52¢ ask to test spread.")
+        st.caption("Paper only. Best price green in Odds Screen tells you where to buy cheapest.")
 
 with tab_polls:
     st.markdown("#### Polls vs Market — Ohio (from `data/polls.csv`)")
@@ -291,16 +427,35 @@ with tab_polls:
         dfp = pd.read_csv(ppath)
         dfp.columns = [c.strip().lower() for c in dfp.columns]
         avg_b = dfp["brown"].mean(); avg_h = dfp["husted"].mean()
-        st.metric("RCP-style avg", f"Brown {avg_b:.1f}% — Husted {avg_h:.1f}%", f"Brown {avg_b-avg_h:+.1f} vs market Dem {( (poly_dem+kal_dem)/2*100 - avg_b):+.1f}")
+        ohio = next((r for r in rows if r["abbr"] == "OH"), None)
+        if ohio and ohio["poly_dem"] is not None and ohio["kal_dem"] is not None:
+            m_avg = (ohio["poly_dem"] + ohio["kal_dem"]) / 2 * 100
+            gap = m_avg - avg_b
+            st.metric("RCP-style avg", f"Brown {avg_b:.1f}% — Husted {avg_h:.1f}%", f"Brown {avg_b-avg_h:+.1f} vs market Dem {gap:+.1f}")
+        elif ohio and (ohio["poly_dem"] is not None or ohio["kal_dem"] is not None):
+            m_single = ohio["poly_dem"] if ohio["poly_dem"] is not None else ohio["kal_dem"]
+            m_avg = m_single * 100
+            gap = m_avg - avg_b
+            st.metric("RCP-style avg", f"Brown {avg_b:.1f}% — Husted {avg_h:.1f}%", f"Brown {avg_b-avg_h:+.1f} vs market Dem {gap:+.1f} (one venue only)")
+        else:
+            m_avg = None
+            st.metric("RCP-style avg", f"Brown {avg_b:.1f}% — Husted {avg_h:.1f}%", f"Brown {avg_b-avg_h:+.1f} vs market Dem — (no live price)")
         sdf = dfp.sort_values("date", ascending=False)
         sdf["spread"] = sdf["brown"] - sdf["husted"]
         sdf["spread"] = sdf["spread"].apply(lambda x: f"Brown +{x:.0f}" if x>0 else f"Husted +{-x:.0f}" if x<0 else "Tie")
         st.dataframe(sdf.rename(columns={"date":"Date","pollster":"Pollster","sample":"Sample","brown":"Brown %","husted":"Husted %","moe":"MoE", "spread":"Spread"}), hide_index=True, use_container_width=True)
-        # gap
-        m_avg = (poly_dem + (kal_dem or poly_dem))/2*100
-        st.write(f"Market avg Dem {m_avg:.1f}% vs Poll avg Brown {avg_b:.1f}% → gap {m_avg-avg_b:+.1f} pts ({'market more Dem' if m_avg>avg_b else 'polls more Dem'})")
+        if m_avg is not None:
+            st.write(f"Market avg Dem {m_avg:.1f}% vs Poll avg Brown {avg_b:.1f}% → gap {m_avg-avg_b:+.1f} pts ({'market more Dem' if m_avg>avg_b else 'polls more Dem'})")
+        else:
+            st.write(f"Poll avg Brown {avg_b:.1f}% — no live market avg available (check Poly/Kalshi API).")
     except Exception as e:
         st.warning(f"Could not read data/polls.csv: {e}")
     st.caption("Next: we can add a backtest toggle — 'what if you faded polls vs market when gap >4pts in 2024?'")
 
-st.caption("Sources: Polymarket Gamma `ohio-senate-election-winner` + Kalshi `SENATEOHS-26` + `SENATE*-26` (try, 404 if no market) · Polls: `data/polls.csv` · Fees: Poly 2% taker, Kalshi ~0.7% · Paper only, not financial advice.")
+st.caption("Sources: Polymarket Gamma `ohio-senate-election-winner` + Kalshi `SENATEOHS-26` + `SENATE*-26` (404 if no market yet) · Polls: `data/polls.csv` · Fees: Poly taker ~2% of price, Kalshi 7%×price×(1-price) · Paper only, not financial advice.")
+st.markdown("""
+<div style="font-size:11px;color:#8a919e;border-top:1px solid #2a303c;padding-top:8px;margin-top:12px">
+<strong>Disclaimer:</strong> Paper trading only — no keys, no execution. Read-only scanner for educational purposes.
+Not financial advice. Arb math uses public asks/mids + fee estimates (Poly 2% taker, Kalshi 7%·price·(1-price)); actual fees, slippage, and size may differ. Verify prices on Polymarket and Kalshi before trading. Political event contracts are regulated (CFTC) and may be restricted by jurisdiction.
+</div>
+""", unsafe_allow_html=True)

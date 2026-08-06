@@ -57,9 +57,19 @@ def fetch_kal(ticker):
         elif t.endswith("-R"): out["rep"]={"bid":bid,"ask":ask,"size":size}
     return out
 
-def kal_fee(price): return 0.07*price*(1-price) if price else 0
+def kal_fee(price, base_rate=0.07):
+    """Kalshi fee estimate: base_rate * price * (1-price). Matches app.py"""
+    if price is None:
+        return 0
+    try:
+        p = float(price)
+        if not (0 < p < 1):
+            return 0
+        return base_rate * p * (1 - p)
+    except:
+        return 0
 
-def scan_once(poly_fee=0.02, min_edge_c=1.0, min_size=500):
+def scan_once(poly_fee=0.02, kal_base=0.07, min_edge_c=1.0, min_size=500):
     hits=[]
     for state, poly_slug, kal_ticker in RACES:
         try:
@@ -68,12 +78,12 @@ def scan_once(poly_fee=0.02, min_edge_c=1.0, min_size=500):
             p_dem_ask=p["dem"]["ask"] or p["dem"]["yes"]; p_rep_ask=p["rep"]["ask"] or p["rep"]["yes"]
             k_dem_ask=k["dem"]["ask"]; k_rep_ask=k["rep"]["ask"]
             if None in (p_dem_ask, p_rep_ask, k_dem_ask, k_rep_ask): continue
-            # arb1: Poly Dem + Kal Rep, arb2: Poly Rep + Kal Dem
+            # arb1: Poly Dem + Kal Rep, arb2: Poly Rep + Kal Dem — price-weighted fees
             for label, cost, size in [
                 (f"{state} Poly Dem {p_dem_ask*100:.1f}¢ + Kal Rep {k_rep_ask*100:.1f}¢", p_dem_ask+k_rep_ask, min(k["rep"]["size"], 1000)),
                 (f"{state} Poly Rep {p_rep_ask*100:.1f}¢ + Kal Dem {k_dem_ask*100:.1f}¢", p_rep_ask+k_dem_ask, min(k["dem"]["size"], 1000)),
             ]:
-                fee = poly_fee * (p_dem_ask if "Poly Dem" in label else p_rep_ask) + kal_fee(k_rep_ask if "Kal Rep" in label else k_dem_ask)
+                fee = poly_fee * (p_dem_ask if "Poly Dem" in label else p_rep_ask) + kal_fee(k_rep_ask if "Kal Rep" in label else k_dem_ask, kal_base)
                 total = cost + fee
                 edge = (1 - total)*100
                 if edge >= min_edge_c and size >= min_size:
@@ -96,12 +106,16 @@ def send_telegram(text):
 
 if __name__ == "__main__":
     import argparse
-    ap=argparse.ArgumentParser()
+    ap=argparse.ArgumentParser(description="2026 Midterms Senate arb scanner — paper only, no execution")
     ap.add_argument("--once", action="store_true", help="single scan then exit (for cron)")
     ap.add_argument("--loop", action="store_true", help="loop every 60s")
+    ap.add_argument("--poly-fee", type=float, default=0.02, help="Polymarket taker fee as decimal (default 0.02 = 2%%)")
+    ap.add_argument("--kal-base", type=float, default=0.07, help="Kalshi base fee multiplier (default 0.07, fee = base*price*(1-price))")
+    ap.add_argument("--min-edge", type=float, default=1.0, help="min edge in cents after fees")
+    ap.add_argument("--min-size", type=float, default=500, help="min ask size in $")
     args=ap.parse_args()
     if args.once or not args.loop:
-        hits=scan_once()
+        hits=scan_once(poly_fee=args.poly_fee, kal_base=args.kal_base, min_edge_c=args.min_edge, min_size=args.min_size)
         ts=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         if hits:
             msg=f"🟢 2026 Senate arb {ts}\n" + "\n".join([f"{h['state']}: {h['label']} → {h['total']*100:.1f}¢ (edge +{h['edge']:.1f}¢, size ${h['size']:.0f})" for h in hits])
@@ -110,7 +124,7 @@ if __name__ == "__main__":
             print(f"{ts} — no arb (fee+size aware)")
     else:
         while True:
-            hits=scan_once()
+            hits=scan_once(poly_fee=args.poly_fee, kal_base=args.kal_base, min_edge_c=args.min_edge, min_size=args.min_size)
             ts=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
             if hits:
                 msg=f"🟢 2026 Senate arb {ts}\n" + "\n".join([f"{h['state']}: {h['label']} → {h['total']*100:.1f}¢" for h in hits])

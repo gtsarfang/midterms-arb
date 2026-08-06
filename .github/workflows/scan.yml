@@ -1,8 +1,9 @@
 name: scan-arb
+# Manual only — dashboard polls live via Streamlit cache. Enable schedule later when Telegram/CLI is ready.
 on:
-  schedule:
-    - cron: "* * * * *"  # every minute — GitHub free, change to "*/5 * * * *" for 5m to save minutes
   workflow_dispatch:
+  # schedule:
+  #   - cron: "*/5 * * * *"  # uncomment to run every 5 min on GitHub (uses Actions minutes)
 jobs:
   scan:
     runs-on: ubuntu-latest
