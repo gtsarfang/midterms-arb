@@ -1,10 +1,9 @@
-# Ohio Senate 2026 — Polymarket vs Kalshi Tracker
+# 2026 Midterms — Senate Arb Scanner + Paper Trader
 
-Politics-specific, single-race aggregator for the **2026 Ohio Senate special election** (Sherrod Brown vs Jon Husted context). Shows where the two biggest prediction markets agree or diverge, and whether a fee-aware arbitrage exists.
+Midterms Senate (Ohio Special + 9 toss-ups) — Poly vs Kalshi `SENATE*-26`, fee + size aware, paper $10k. Built from the Ohio one-stop discussion.
 
-This is the "build #4 narrowed" from the discussion — not another generic directory, but one race deep.
-
-**Live demo:** `streamlit run app.py` → http://localhost:8501  
+**Dashboard:** `streamlit run app.py` → http://localhost:8501  
+**Bot CLI:** `python bot.py --once` or `--loop` → Telegram when arb
 **Tetris demo also in repo:** `open index.html` (single-file, zero deps)
 
 ---
@@ -34,8 +33,24 @@ No backend, no DB, no paid APIs. Push to GitHub → connect to Cloud → deploy.
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+
+# Dashboard (paper trader + alerter table)
 streamlit run app.py  # http://localhost:8501
+
+# Bot CLI (headless scanner — no browser)
+python bot.py --once   # single scan (for cron / GitHub Action)
+python bot.py --loop   # loop every 60s, Telegram pings when edge ≥1¢ & size ≥$500
+python bot.py --help
 ```
+
+Set Telegram (optional) for bot alerts:
+```bash
+export TELEGRAM_BOT_TOKEN="1234:ABC..."  # from @BotFather
+export TELEGRAM_CHAT_ID="123456789"      # your chat id
+python bot.py --once  # will POST to Telegram if arb, else prints "no arb"
+```
+On GitHub, add as repo Secrets → `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` and `.github/workflows/scan.yml` runs `bot.py --once` every minute free.
+
 
 ## How polling updates (Option A)
 
